@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cmath>
+#include <vector>
 
 static __inline__ unsigned long long rdtsc(void)
 {
@@ -50,7 +51,8 @@ void nonmax(const int boundary_top,
             const short *const dy,
             uchar *const pmap,
             const short low_thresh,
-            const short high_thresh)
+            const short high_thresh,
+            std::vector<uchar *> &stack)
 {
     int j;
 
@@ -274,8 +276,7 @@ void nonmax(const int boundary_top,
             {
                 int l = __builtin_ctz(strong_bits);
                 strong_bits &= strong_bits - 1;
-                // CANNY_PUSH_STACK(pmap_row + j + l, stack);
-                (void)l;
+                stack.push_back(pmap_row + j + l);
             }
         }
 
@@ -301,7 +302,7 @@ void nonmax(const int boundary_top,
                         if (m > high_thresh)
                         {
                             pmap_row[j] = 2;
-                            // CANNY_PUSH_STACK(_pmap_row + j, stack);
+                            stack.push_back(pmap_row + j);
                         }
                         else
                         {
@@ -320,7 +321,7 @@ void nonmax(const int boundary_top,
                             if (m > high_thresh)
                             {
                                 pmap_row[j] = 2;
-                                // CANNY_PUSH_STACK(_pmap_row + j, stack);
+                                stack.push_back(pmap_row + j);
                             }
                             else
                             {
@@ -337,7 +338,7 @@ void nonmax(const int boundary_top,
                             if (m > high_thresh)
                             {
                                 pmap_row[j] = 2;
-                                // CANNY_PUSH_STACK(_pmap_row + j, stack);
+                                stack.push_back(pmap_row + j);
                             }
                             else
                             {
@@ -354,6 +355,32 @@ void nonmax(const int boundary_top,
     _mm_free(buffer);
 }
 
+// pmap must have a zeroed 1-pixel border on all sides (see section 3).
+// Only value 1 is ever promoted, so border zeros are never touched.
+static void hysteresis(uchar *pmap, const int pmap_step, std::vector<uchar *> &stack)
+{
+    const std::ptrdiff_t offs[8] = {
+        -pmap_step - 1, -pmap_step, -pmap_step + 1,
+        -1, +1,
+        pmap_step - 1, pmap_step, pmap_step + 1};
+
+    while (!stack.empty())
+    {
+        uchar *m = stack.back();
+        stack.pop_back();
+
+        for (int k = 0; k < 8; ++k)
+        {
+            uchar *n = m + offs[k];
+            if (*n == 1)
+            {
+                *n = 2;
+                stack.push_back(n);
+            }
+        }
+    }
+}
+
 bool is_aligned_64(const void *ptr)
 {
     return ptr != nullptr &&
@@ -364,7 +391,7 @@ int main(int argc, char *argv[])
 {
     unsigned long long t0, t1;
 
-    if (argc < 3)
+    if (argc < 5)
     {
         std::cerr << "Usage: canny <low_thresh> <high_thresh> <image-path> <output-path>\n";
         return 1;
@@ -408,17 +435,8 @@ int main(int argc, char *argv[])
     // setup
     cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);      // gray is CV_8U
     cv::GaussianBlur(gray, blurred, cv::Size(5, 5), 1); // blurred is CV_8U
-
-    t0 = rdtsc();
-    cv::Canny(gray, edges, low_thresh, high_thresh);
-    t1 = rdtsc();
-
-    std::cerr << "baseline pixels/cycle: " << (src_cols * src_rows) / ((double)(t1 - t0)) << "\n";
-
-    cv::imwrite(argv[4], edges);
-
-    cv::Sobel(blurred, dx, CV_16S, 1, 0, 3);
-    cv::Sobel(blurred, dy, CV_16S, 0, 1, 3);
+    cv::Sobel(gray, dx, CV_16S, 1, 0, 3);
+    cv::Sobel(gray, dy, CV_16S, 0, 1, 3);
 
     // Pad src_cols by 33 to 64 uchars. This makes room for the border pmap values.
     // This value is also used as the stride for dx, dy and pmap
@@ -472,14 +490,20 @@ int main(int argc, char *argv[])
     std::cerr << "src_rows: " << src_rows << "\n";
     std::cerr << "pmap_step: " << pmap_step << "\n";
 
+    cv::Mat result;
+    std::vector<uchar *> stack;
+    stack.reserve(src_cols * src_rows / 8);
+
+    uchar *pmap_origin = pmap_p + pmap_step + SIMD_WIDTH; // pixel (0,0): 1 zero row above, 32 zero cols left
+
     t0 = rdtsc();
-    nonmax(0, src_rows, src_cols, src_rows, pmap_step, dx_p, dy_p, pmap_p + SIMD_WIDTH, low_thresh, high_thresh);
+    nonmax(0, src_rows, src_cols, src_rows, pmap_step, dx_p, dy_p, pmap_origin, low_thresh, high_thresh, stack);
+    hysteresis(pmap_origin, pmap_step, stack);
+    cv::Mat roi(pmap, cv::Rect(SIMD_WIDTH, 1, src_cols, src_rows));
+    cv::compare(roi, 2, result, cv::CMP_EQ);
     t1 = rdtsc();
 
     std::cerr << "pixels/cycle: " << (src_cols * src_rows) / ((double)(t1 - t0)) << "\n";
-
-    cv::Mat result;
-    pmap.convertTo(result, CV_8U, 127.0); // amplify pmap so we can see the edges
     cv::imwrite(argv[4], result);
 
     return 0;
