@@ -51,46 +51,6 @@ static void vertical_row(const float *a, const float *b, const float *c,
         dst[i] = (a[i] + 2*b[i] + c[i]) * 0.25f;
 }
 
-void gaussian_sobel(const uint8_t *src, size_t stride, int w, int h, float *gx, float *gy)
-{
-    /* Each strip owns its scratch rows and output range. */
-    for (int left = 0; left < w; left += STRIP) {
-        _Alignas(64) float horizontal[3][BLUR_PITCH];
-        _Alignas(64) float rows[7*BLUR_PITCH];
-        const int cols = w-left < STRIP ? w-left : STRIP;
-        const size_t row_bytes = (cols+2)*sizeof(float);
-        horizontal_row(src, w, left, cols, horizontal[0]);
-        int slot = 0;
-        int y = 0;
-        int filled = 1;  /* Reserve the first slot for the top Sobel halo. */
-        for (int r = 0; r <= h; ++r) {
-            if (r == h) {
-                memcpy(rows+filled*BLUR_PITCH, rows+(filled-1)*BLUR_PITCH, row_bytes);
-            } else {
-                const int next = (slot+1)%3;
-                if (r+1 < h)
-                    horizontal_row(src+(size_t)(r+1)*stride, w, left, cols, horizontal[next]);
-                vertical_row(horizontal[r ? (slot+2)%3 : slot], horizontal[slot],
-                             horizontal[r+1 < h ? next : slot], cols, rows+filled*BLUR_PITCH);
-                slot = next;
-                if (r == 0) memcpy(rows, rows+BLUR_PITCH, row_bytes);
-            }
-            if (++filled == MICRO_ROWS+2) {
-                const size_t base = (size_t)left*h + (size_t)y*STRIP;
-                for (int x = 0; x < cols; x += MICRO_COLS)
-                    gradient_microkernel(rows+x, BLUR_PITCH,
-                                         gx+base+x, STRIP, gy+base+x, STRIP);
-                y += MICRO_ROWS;
-                if (y < h) {
-                    memcpy(rows, rows+MICRO_ROWS*BLUR_PITCH, row_bytes);
-                    memcpy(rows+BLUR_PITCH, rows+(MICRO_ROWS+1)*BLUR_PITCH, row_bytes);
-                }
-                filled = 2;
-            }
-        }
-    }
-}
-
 enum { PANEL_PITCH = 144 };
 
 /* p points to the first of 132 consecutive source pixels. Each interior
@@ -123,7 +83,7 @@ static inline void vertical_full(const float *a, const float *b, const float *c,
 
 /* Produce the complete blurred halo before starting this panel's Sobel calls. */
 static inline __attribute__((always_inline)) void process_panel(const uint8_t *src, size_t stride, int w, int h, int left, int top,
-                          int cols, int rows, float *gx, float *gy, int full)
+                          int cols, int rows, int16_t *gx, size_t gx_stride, int16_t *gy, size_t gy_stride, int full)
 {
     _Alignas(64) float horizontal[3][PANEL_PITCH];
     _Alignas(64) float blurred[(PANEL_HEIGHT+2)*PANEL_PITCH];
@@ -163,27 +123,27 @@ static inline __attribute__((always_inline)) void process_panel(const uint8_t *s
         int nr = rows-y < MICRO_ROWS ? rows-y : MICRO_ROWS;
         for (int x = 0; x < cols; x += MICRO_COLS) {
             int nc = cols-x < MICRO_COLS ? cols-x : MICRO_COLS;
+            int16_t *out_x = gx+(size_t)y*gx_stride+x;
+            int16_t *out_y = gy+(size_t)y*gy_stride+x;
             const float *p = blurred+y*PANEL_PITCH+x;
             if (nr == MICRO_ROWS && nc == MICRO_COLS) {
-                gradient_microkernel(p, PANEL_PITCH, gx, MICRO_COLS, gy, MICRO_COLS);
+                gradient_microkernel(p, PANEL_PITCH, out_x, gx_stride, out_y, gy_stride);
             } else {
                 for (int j = 0; j < nr; ++j) {
                     const float *a = p+j*PANEL_PITCH;
                     const float *b = a+PANEL_PITCH;
                     const float *c = b+PANEL_PITCH;
                     for (int k = 0; k < nc; ++k) {
-                        gx[j*nc+k] = (a[k+2]-a[k]) + 2*(b[k+2]-b[k]) + (c[k+2]-c[k]);
-                        gy[j*nc+k] = (c[k]+2*c[k+1]+c[k+2]) - (a[k]+2*a[k+1]+a[k+2]);
+                        out_x[j*gx_stride+k] = (int16_t)_mm_cvtss_si32(_mm_round_ss(_mm_setzero_ps(), _mm_set_ss((a[k+2]-a[k]) + 2*(b[k+2]-b[k]) + (c[k+2]-c[k])), _MM_FROUND_TO_NEAREST_INT));
+                        out_y[j*gy_stride+k] = (int16_t)_mm_cvtss_si32(_mm_round_ss(_mm_setzero_ps(), _mm_set_ss((c[k]+2*c[k+1]+c[k+2]) - (a[k]+2*a[k+1]+a[k+2])), _MM_FROUND_TO_NEAREST_INT));
                     }
                 }
             }
-            gx += nr*nc;
-            gy += nr*nc;
         }
     }
 }
 
-void gaussian_sobel_panels(const uint8_t *src, size_t stride, int w, int h, float *gx, float *gy)
+void gaussian_sobel_panels(const uint8_t *src, size_t stride, int w, int h, int16_t *gx, size_t gx_stride, int16_t *gy, size_t gy_stride)
 {
     if (w <= 0 || h <= 0) return;
     const int panel_rows = 1+(h-1)/PANEL_HEIGHT;
@@ -195,11 +155,12 @@ void gaussian_sobel_panels(const uint8_t *src, size_t stride, int w, int h, floa
             int left = px*PANEL_WIDTH;
             int rows = h-top < PANEL_HEIGHT ? h-top : PANEL_HEIGHT;
             int cols = w-left < PANEL_WIDTH ? w-left : PANEL_WIDTH;
-            size_t offset = (size_t)top*w + (size_t)left*rows;
+            int16_t *out_x = gx+(size_t)top*gx_stride+left;
+            int16_t *out_y = gy+(size_t)top*gy_stride+left;
             if (left >= 2 && w-left >= PANEL_WIDTH+2)
-                process_panel(src, stride, w, h, left, top, PANEL_WIDTH, rows, gx+offset, gy+offset, 1);
+                process_panel(src, stride, w, h, left, top, PANEL_WIDTH, rows, out_x, gx_stride, out_y, gy_stride, 1);
             else
-                process_panel(src, stride, w, h, left, top, cols, rows, gx+offset, gy+offset, 0);
+                process_panel(src, stride, w, h, left, top, cols, rows, out_x, gx_stride, out_y, gy_stride, 0);
         }
     }
 }

@@ -1,15 +1,21 @@
 cmake_minimum_required(VERSION 3.10)
-add_compile_options(-mavx -mavx2 -mfma -O3 -mbmi2)
-project(18645-canny-edge)
-
+project(18645-canny-edge LANGUAGES C CXX)
 find_package(OpenCV REQUIRED)
+find_package(OpenMP REQUIRED)
+add_library(gaussian_sobel STATIC gaussian_sobel/pipeline.c gaussian_sobel/microkernel.c)
+target_compile_features(gaussian_sobel PRIVATE c_std_11)
+target_compile_options(gaussian_sobel PRIVATE -O3 -march=broadwell)
+target_link_libraries(gaussian_sobel PUBLIC OpenMP::OpenMP_C)
+add_executable(baseline main.cpp canny_stages.cpp)
+target_compile_features(baseline PRIVATE cxx_std_11)
+target_compile_options(baseline PRIVATE -O3 -march=broadwell)
+target_link_libraries(baseline PRIVATE gaussian_sobel ${OpenCV_LIBS})
 
-add_executable(
-    baseline
-    main.cpp
-)
-
-target_link_libraries(
-    baseline
-    ${OpenCV_LIBS}
-)
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(check_edges tests/check_edges.cpp)
+    target_compile_features(check_edges PRIVATE cxx_std_11)
+    target_link_libraries(check_edges PRIVATE ${OpenCV_LIBS})
+    add_dependencies(check_edges baseline)
+    add_test(NAME canny_edges COMMAND check_edges $<TARGET_FILE:baseline>)
+endif()
