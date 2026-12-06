@@ -1,15 +1,17 @@
 #pragma once
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
-void nonmax(const int boundary_top,
-            const int boundary_bottom,
-            const int src_cols,
-            const int src_rows,
-            const int pmap_step,
-            const short *const dx,
-            const short *const dy,
-            unsigned char *const pmap,
-            const short low_thresh,
-            const short high_thresh,
-            std::vector<unsigned char *> &stack);
-void hysteresis(unsigned char *pmap, int pmap_step, std::vector<unsigned char *> &stack);
+// Bit k represents column 64 * word + k. The outer rows and columns
+// of words and the unused bits of the last word are always zero.
+struct EdgeWord {
+    std::uint64_t strong, weak;
+};
+
+void nonmax(int top, int bottom, int width, int height, int stride,
+            const short *dx, const short *dy, EdgeWord *map, int pitch,
+            int low, int high, short *scratch);
+void hysteresis(EdgeWord *map, int pitch, int height,
+                std::vector<std::size_t> &pending);
+void unpack_edges(const EdgeWord *row, int width, unsigned char *out);
