@@ -1,5 +1,10 @@
-# OpenMP Gaussian blur and Sobel gradients
+# Gaussian and Sobel gradients
 
-Call `gaussian_sobel_panels(gray.data, gray.step[0], gray.cols, gray.rows, gx, gy)` with a grayscale CV_8UC1 image. Allocate width × height floats for each disjoint output plane. Output is packed by panel and tile as described in pipeline.h. The driver shows how to index a pixel.
+The OpenMP panel kernel reads strided uint8 grayscale pixels. It applies the
+separable 3×3 binomial blur and 3×3 Sobel with replicated edges. Gaussian
+intermediates are float. Final Gx and Gy are rounded to nearest-even and
+written directly to caller-owned signed 16-bit row-major planes. Input stride
+is in bytes and each output stride is in int16_t elements.
 
-Build on Broadwell/Linux with `make`. Run `make check` to compare both gradients against the scalar reference, including padded input rows. Run `OMP_NUM_THREADS=4 ./pipeline_driver panels 1024 769 200` to benchmark.
+Run `make check` for the scalar-reference checks and
+`OMP_NUM_THREADS=4 ./pipeline_driver panels 1024 769 200` for timing.

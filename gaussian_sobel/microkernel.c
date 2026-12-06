@@ -61,9 +61,17 @@ static inline void finish_output_row(void) {
  * two eight-lane halves expose ten Gx FMA chains. Reusing row slots does
  * not introduce a recurrence between output accumulators; the CPU can
  * rename registers across rows. finish_output_row is no hardware fence. */
+static inline void store_gradient(int16_t *dst, __m256 value)
+{
+    __m256 rounded = _mm256_round_ps(value, _MM_FROUND_TO_NEAREST_INT);
+    __m256i v = _mm256_cvttps_epi32(rounded);
+    _mm_storeu_si128((__m128i *)dst, _mm_packs_epi32(_mm256_castsi256_si128(v),
+                                                    _mm256_extracti128_si256(v, 1)));
+}
+
 void gradient_microkernel(const float *restrict input, size_t input_stride,
-                          float *restrict gx, size_t gx_stride,
-                          float *restrict gy, size_t gy_stride) {
+                          int16_t *restrict gx, size_t gx_stride,
+                          int16_t *restrict gy, size_t gy_stride) {
     const __m256 one = _mm256_set1_ps(1.0f);
     const __m256 two = _mm256_set1_ps(2.0f);
     
@@ -81,10 +89,10 @@ void gradient_microkernel(const float *restrict input, size_t input_stride,
     /* Phase 0: slots [0,1,2] = oldest, middle, newest. */
     horizontal_pair(input, one, two, &da2, &sa2, &db2, &sb2);
 
-    _mm256_storeu_ps(gx, _mm256_fmadd_ps(da1, two, _mm256_fmadd_ps(da0, one, da2)));
-    _mm256_storeu_ps(gy, _mm256_sub_ps(sa2, sa0));
-    _mm256_storeu_ps(gx + 8, _mm256_fmadd_ps(db1, two, _mm256_fmadd_ps(db0, one, db2)));
-    _mm256_storeu_ps(gy + 8, _mm256_sub_ps(sb2, sb0));
+    store_gradient(gx, _mm256_fmadd_ps(da1, two, _mm256_fmadd_ps(da0, one, da2)));
+    store_gradient(gy, _mm256_sub_ps(sa2, sa0));
+    store_gradient(gx + 8, _mm256_fmadd_ps(db1, two, _mm256_fmadd_ps(db0, one, db2)));
+    store_gradient(gy + 8, _mm256_sub_ps(sb2, sb0));
 
     // finish_output_row();
     input += input_stride;
@@ -94,10 +102,10 @@ void gradient_microkernel(const float *restrict input, size_t input_stride,
     /* Phase 1: refill slot 0. Roles become [1,2,0]. */
     horizontal_pair(input, one, two, &da0, &sa0, &db0, &sb0);
 
-    _mm256_storeu_ps(gx, _mm256_fmadd_ps(da2, two, _mm256_fmadd_ps(da1, one, da0)));
-    _mm256_storeu_ps(gy, _mm256_sub_ps(sa0, sa1));
-    _mm256_storeu_ps(gx + 8, _mm256_fmadd_ps(db2, two, _mm256_fmadd_ps(db1, one, db0)));
-    _mm256_storeu_ps(gy + 8, _mm256_sub_ps(sb0, sb1));
+    store_gradient(gx, _mm256_fmadd_ps(da2, two, _mm256_fmadd_ps(da1, one, da0)));
+    store_gradient(gy, _mm256_sub_ps(sa0, sa1));
+    store_gradient(gx + 8, _mm256_fmadd_ps(db2, two, _mm256_fmadd_ps(db1, one, db0)));
+    store_gradient(gy + 8, _mm256_sub_ps(sb0, sb1));
 
     // finish_output_row();
     input += input_stride;
@@ -107,10 +115,10 @@ void gradient_microkernel(const float *restrict input, size_t input_stride,
     /* Phase 2: refill slot 1. Roles become [2,0,1]. */
     horizontal_pair(input, one, two, &da1, &sa1, &db1, &sb1);
 
-    _mm256_storeu_ps(gx, _mm256_fmadd_ps(da0, two, _mm256_fmadd_ps(da2, one, da1)));
-    _mm256_storeu_ps(gy, _mm256_sub_ps(sa1, sa2));
-    _mm256_storeu_ps(gx + 8, _mm256_fmadd_ps(db0, two, _mm256_fmadd_ps(db2, one, db1)));
-    _mm256_storeu_ps(gy + 8, _mm256_sub_ps(sb1, sb2));
+    store_gradient(gx, _mm256_fmadd_ps(da0, two, _mm256_fmadd_ps(da2, one, da1)));
+    store_gradient(gy, _mm256_sub_ps(sa1, sa2));
+    store_gradient(gx + 8, _mm256_fmadd_ps(db0, two, _mm256_fmadd_ps(db2, one, db1)));
+    store_gradient(gy + 8, _mm256_sub_ps(sb1, sb2));
 
     // finish_output_row();
     input += input_stride;
@@ -120,10 +128,10 @@ void gradient_microkernel(const float *restrict input, size_t input_stride,
     /* Phase 3: refill slot 2. Roles return to [0,1,2]. */
     horizontal_pair(input, one, two, &da2, &sa2, &db2, &sb2);
 
-    _mm256_storeu_ps(gx, _mm256_fmadd_ps(da1, two, _mm256_fmadd_ps(da0, one, da2)));
-    _mm256_storeu_ps(gy, _mm256_sub_ps(sa2, sa0));
-    _mm256_storeu_ps(gx + 8, _mm256_fmadd_ps(db1, two, _mm256_fmadd_ps(db0, one, db2)));
-    _mm256_storeu_ps(gy + 8, _mm256_sub_ps(sb2, sb0));
+    store_gradient(gx, _mm256_fmadd_ps(da1, two, _mm256_fmadd_ps(da0, one, da2)));
+    store_gradient(gy, _mm256_sub_ps(sa2, sa0));
+    store_gradient(gx + 8, _mm256_fmadd_ps(db1, two, _mm256_fmadd_ps(db0, one, db2)));
+    store_gradient(gy + 8, _mm256_sub_ps(sb2, sb0));
 
     // finish_output_row();
     input += input_stride;
@@ -133,9 +141,9 @@ void gradient_microkernel(const float *restrict input, size_t input_stride,
     /* Phase 4: refill slot 0. Roles become [1,2,0]. */
     horizontal_pair(input, one, two, &da0, &sa0, &db0, &sb0);
 
-    _mm256_storeu_ps(gx, _mm256_fmadd_ps(da2, two, _mm256_fmadd_ps(da1, one, da0)));
-    _mm256_storeu_ps(gy, _mm256_sub_ps(sa0, sa1));
-    _mm256_storeu_ps(gx + 8, _mm256_fmadd_ps(db2, two, _mm256_fmadd_ps(db1, one, db0)));
-    _mm256_storeu_ps(gy + 8, _mm256_sub_ps(sb0, sb1));
+    store_gradient(gx, _mm256_fmadd_ps(da2, two, _mm256_fmadd_ps(da1, one, da0)));
+    store_gradient(gy, _mm256_sub_ps(sa0, sa1));
+    store_gradient(gx + 8, _mm256_fmadd_ps(db2, two, _mm256_fmadd_ps(db1, one, db0)));
+    store_gradient(gy + 8, _mm256_sub_ps(sb0, sb1));
 
 }

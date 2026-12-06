@@ -1,12 +1,49 @@
-## Build
+## Canny on ece006
 
-```
-mkdir build
-cd build
-cmake ..
-make
+Run from the repo root with OpenCV's CMake directory in OpenCV_DIR.
+The runner uses only the Python 3 standard library. All image handling,
+timing and validation run in C++.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$OpenCV_DIR" -DBUILD_TESTING=ON
+cmake --build build -j 8
+OMP_NUM_THREADS=4 ctest --test-dir build --output-on-failure
+python3 bench.py --stages --baseline canny-div2k-comparison.tsv --out results/serial
 ```
 
+By default this samples 0801.png through 0896.png in steps of five from
+build/div2k/DIV2K_valid_HR, with 11 measured trials and one warmup per
+method on 1, 2, 4, 8 and 10 physical cores of socket 0. The runner pins
+each process to the first N CPUs in --cpus and requests N threads from
+both libraries. Missing inputs and mismatches against the matched
+reference fail the run. Use a new output directory for each run.
+
+```bash
+python3 bench.py --help
+python3 bench.py --limit 2 --trials 3 --threads 1,4 --stages
+python3 bench.py --step 1 --ours-only --stages
+python3 bench.py --threads 1,2 path/to/image.png
+```
+
+- trials.tsv records measured milliseconds after grayscale decoding. The
+  three methods rotate order. Thresholds are 40 and 90 with L1 magnitude.
+  opencv-matched uses the same float binomial blur, Sobel, rounding and
+  derivative-input Canny. opencv-canny runs directly on grayscale without
+  the explicit blur and can produce different edges.
+- --stages adds Gaussian–Sobel, nonmax, serial hysteresis and mask expansion
+  times. Matched OpenCV exposes the gradient and derivative Canny calls
+  separately. Unavailable fields are NA. --ours-only still runs the matched
+  reference once for verification.
+- summary.tsv takes the median of per-image medians at each thread count.
+  Ratios are medians of paired time ratios. Values above 1 favor our current
+  implementation. --baseline pairs by basename, dimensions and thread count.
+  Use identical images and settings for that comparison.
+- info.txt records Git HEAD, host, settings, checksums and validation results.
+
+The stages remain separate. Nonmax writes two bits per pixel in aligned
+groups of 64 columns. Serial hysteresis propagates strong bits into weak
+neighbors, including diagonal crossings at word boundaries. The final
+parallel pass only expands the finished map into a byte image.
 
 ## Target lscpu
 
