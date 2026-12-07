@@ -1,78 +1,70 @@
-## Canny on ece006
+# 18-645 | Canny edge detection
 
-Run from the repo root with OpenCV's CMake directory in OpenCV_DIR.
-The runner uses only the Python 3 standard library. All image handling,
-timing and validation run in C++.
+Run on **ece006.ece.local.cmu.edu** (Intel Xeon E5-2640 v4, Broadwell). Run all commands in Bash from the extracted project root, where `report.py` and `CMakeLists.txt` live. The examples use the grayscale DIV2K inputs included in `results/report-final/figures/`. You can also supply your own PNG or JPEG.
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOpenCV_DIR="$OpenCV_DIR" -DBUILD_TESTING=ON
-cmake --build build -j 8
-OMP_NUM_THREADS=4 ctest --test-dir build --output-on-failure
-python3 bench.py --stages --baseline canny-div2k-comparison.tsv --out results/serial
-```
+## 1. Set up on ece006
 
-By default this samples 0801.png through 0896.png in steps of five from
-build/div2k/DIV2K_valid_HR, with 11 measured trials and one warmup per
-method on 1, 2, 4, 8 and 10 physical cores of socket 0. The runner pins
-each process to the first N CPUs in --cpus and requests N threads from
-both libraries. Missing inputs and mismatches against the matched
-reference fail the run. Use a new output directory for each run.
+Use GCC/G++ with OpenMP, CMake 3.13+, Git, Python 3, Linux `taskset` and the OpenCV C++ development libraries. The report used OpenCV 5.1.0-pre. The Python runner uses the standard library. All image processing runs in C++.
+
+If CMake already finds OpenCV, skip this block. For a user-local OpenCV installation, change the first line to your installation prefix as needed.
 
 ```bash
-python3 bench.py --help
-python3 bench.py --limit 2 --trials 3 --threads 1,4 --stages
-python3 bench.py --step 1 --ours-only --stages
-python3 bench.py --threads 1,2 path/to/image.png
+prefix="$HOME/opencv_local"
+config=$(find "$prefix" -name OpenCVConfig.cmake -print -quit)
+if [ -n "$config" ]; then
+    export OpenCV_DIR="$(dirname "$config")"
+    export LD_LIBRARY_PATH="$prefix/lib:$prefix/lib64:${LD_LIBRARY_PATH:-}"
+else
+    echo "Check the OpenCV installation prefix before continuing."
+fi
 ```
 
-- trials.tsv records measured milliseconds after grayscale decoding. The
-  three methods rotate order. Thresholds are 40 and 90 with L1 magnitude.
-  opencv-matched uses the same float binomial blur, Sobel, rounding and
-  derivative-input Canny. opencv-canny runs directly on grayscale without
-  the explicit blur and can produce different edges.
-- --stages adds Gaussian–Sobel, nonmax, serial hysteresis and mask expansion
-  times. Matched OpenCV exposes the gradient and derivative Canny calls
-  separately. Unavailable fields are NA. --ours-only still runs the matched
-  reference once for verification.
-- summary.tsv takes the median of per-image medians at each thread count.
-  Ratios are medians of paired time ratios. Values above 1 favor our current
-  implementation. --baseline pairs by basename, dimensions and thread count.
-  Use identical images and settings for that comparison.
-- info.txt records Git HEAD, host, settings, checksums and validation results.
+**For an extracted ZIP**, run this once. The runner logs `git rev-parse HEAD`. This creates an empty local commit for that log entry without adding any files or contacting GitHub. A normal Git checkout can skip this step.
 
-The stages remain separate. Nonmax writes two bits per pixel in aligned
-groups of 64 columns. Serial hysteresis propagates strong bits into weak
-neighbors, including diagonal crossings at word boundaries. The final
-parallel pass only expands the finished map into a byte image.
-
-## Target lscpu
-
+```bash
+if [ ! -e .git ]; then
+    git init && git -c user.name=TA -c user.email=ta@example.org commit --allow-empty -m "Local submission run"
+fi
 ```
-Architecture:        x86_64
-CPU op-mode(s):      32-bit, 64-bit
-Byte Order:          Little Endian
-CPU(s):              40
-On-line CPU(s) list: 0-39
-Thread(s) per core:  2
-Core(s) per socket:  10
-Socket(s):           2
-NUMA node(s):        2
-Vendor ID:           GenuineIntel
-CPU family:          6
-Model:               79
-Model name:          Intel(R) Xeon(R) CPU E5-2640 v4 @ 2.40GHz
-Stepping:            1
-CPU MHz:             3400.000
-CPU max MHz:         3400.0000
-CPU min MHz:         1200.0000
-BogoMIPS:            4794.94
-Virtualization:      VT-x
-L1d cache:           32K
-L1i cache:           32K
-L2 cache:            256K
-L3 cache:            25600K
-NUMA node0 CPU(s):   0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38
-NUMA node1 CPU(s):   1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31,33,35,37,39
-Flags:               fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 sdbg fma cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm abm 3dnowprefetch cpuid_fault epb cat_l3 cdp_l3 invpcid_single pti ssbd ibrs ibpb stibp tpr_shadow vnmi flexpriority ept vpid ept_ad fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm cqm rdt_a rdseed adx smap intel_pt xsaveopt cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local dtherm ida arat pln pts flush_l1d
 
+## 2. Generate edge images and check correctness
+
+The following command builds the optimized C++ driver automatically, runs one short benchmark and exports comparison images. Each invocation needs a **new output directory**. Change `--out` when repeating a command.
+
+```bash
+python3 report.py --out build/demo --threads 1 --trials 1 --no-counters --figures 1 \
+    results/report-final/figures/0801-gray.png
+grep 'matched PASS' build/demo/info.txt
+ls build/demo/figures
+```
+
+Open **`build/demo/figures/0801-gray-ours.png`** for our binary edge map or **`0801-gray-overlay.png`** in the same directory for orange edges on the input. The other suffixes are `-gray` (input), `-matched` and `-direct` (OpenCV), `-ink` (black edges on white), `-difference` (ours vs. direct) and `-detail` (center crops). Output names start with the input filename stem.
+
+A successful check prints `matched PASS` in the log. The matched reference applies the same Gaussian blur, Sobel derivatives and rounding before OpenCV Canny. A pixel mismatch stops the run. Direct OpenCV Canny skips the explicit blur, so differences are expected.
+
+## 3. Benchmark all 20 images
+
+This reproduces the timing sweep using the saved grayscale inputs. The runner requests 1, 2, 4, 8 and 10 threads on one socket, warms up twice and measures 15 trials per image and method. Decoding and figure export are outside the timed pipeline.
+
+```bash
+python3 report.py --out build/benchmark --threads 1,2,4,8,10 \
+    --cpus 0,2,4,6,8,10,12,14,16,18 --trials 15 --no-counters --figures 0 \
+    results/report-final/figures/*-gray.png
+awk -F '\t' 'NR==1 || $3=="total" {print $1, $2, $4}' build/benchmark/summary.tsv
+```
+
+The printed columns are thread count, method and milliseconds per image. Compare `ours`, `matched` and `direct` at the same thread count. Each value is the median of the per-image medians.
+
+- `summary.tsv` contains total and per-stage results by thread count and method.
+- `images.tsv` contains per-image medians. `trials.tsv` contains individual measurements.
+- `info.txt` records settings, input checksums and validation results.
+
+To regenerate all comparison images, change `--figures 0` to `--figures 20` and choose a fresh output directory. To collect single-thread hardware counters where Linux permits access, omit `--no-counters`. For a shorter run, add `--limit 2` and reduce `--trials` to 3.
+
+## Optional C++ tests
+
+```bash
+cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/tests -j 4
+(cd build/tests && OMP_NUM_THREADS=4 ctest --output-on-failure)
 ```
